@@ -28,7 +28,7 @@ cd digital-growth-charts-app
 dart pub get
 ```
 
-2. Create a `.env` file. The app consumes the RCPCH Growth API so you will need a key from `https://growth.rcpch.ac.uk/integrator/making-api-calls/`. Save a `.env` file in the root of your project with the following variables:
+2. Create a `.env` file. On Android, iOS and desktop the app consumes the RCPCH Growth API so you will need a key from `https://growth.rcpch.ac.uk/integrator/making-api-calls/`. Save a `.env` file in the root of your project with the following variables:
 
 ```shell
 DGC_BASE_URL=https://api.rcpch.ac.uk/growth/v1
@@ -43,6 +43,14 @@ DGC_STORAGE_BASE_URL=https://localhost
 ```
 
 1. Run the application (web browser)
+
+On the web, growth calculations run in the browser using the [rcpchgrowth](https://github.com/rcpch/rcpchgrowth-python) Python library in [Pyodide](https://pyodide.org), so they work offline. Pyodide and the Python packages (~30MB) are not checked in: download them into `web/rcpchgrowth/pyodide` first (this needs Python 3). The versions are pinned at the top of the script.
+
+```shell
+./s/fetch-pyodide
+```
+
+The app loads `web/rcpchgrowth/index.html` in a hidden iframe and talks to it with `postMessage`; see that file for the protocol. If the engine fails to start the app falls back to the API.
 
 You must specify the web port for redirection after login to work correctly.
 

@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <meta charset="UTF-8">
+  <title>rcpchgrowth</title>
+</head>
+
+<body>
+  <!--
+    Loaded into an invisible iframe by the app (lib/services/growth_engine).
+    Runs the rcpchgrowth Python library in Pyodide (in a worker, see
+    worker.mjs) so that growth calculations work offline, and answers
+    requests sent with postMessage.
+
+    Protocol (all messages are plain objects, same origin only):
+
+      frame -> app  { channel: 'rcpchgrowth', type: 'ready', versions }
+      frame -> app  { channel: 'rcpchgrowth', type: 'failed', error }
+      app -> frame  { channel: 'rcpchgrowth', id, method, body }
+      frame -> app  { channel: 'rcpchgrowth', type: 'response', id, response }
+
+    `method` is one of 'calculation', 'chart-coordinates' or
+    'fictional-child-data'; `body` is the API request body as a JSON string;
+    `response` is a JSON string as returned by handle() in bridge.py.
+  -->
+  <script type="module">
+    const CHANNEL = 'rcpchgrowth';
+    const origin = window.location.origin;
+
+    // The Python runtime lives in a worker; this frame relays messages
+    // between it and the app.
+    const worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' });
+
+    worker.onmessage = (event) => {
+      window.parent.postMessage({ channel: CHANNEL, ...event.data }, origin);
+    };
+
+    worker.onerror = (event) => {
+      window.parent.postMessage(
+        { channel: CHANNEL, type: 'failed', error: event.message ?? 'Worker error' },
+        origin,
+      );
+    };
+
+    window.addEventListener('message', (event) => {
+      if (event.origin !== origin || event.source !== window.parent) return;
+
+      const { channel, id, method, body } = event.data ?? {};
+      if (channel !== CHANNEL || id === undefined) return;
+
+      worker.postMessage({ id, method, body });
+    });
+  </script>
+</body>
+
+</html>

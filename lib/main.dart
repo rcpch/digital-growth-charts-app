@@ -8,12 +8,18 @@ import './themes/colours.dart';
 import './widgets/input.dart';
 import './classes/app_state.dart';
 import './widgets/settings.dart';
+import './services/growth_engine/growth_engine.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   // Only load .env if dart-defines are not provided
   await AppConfig.init();
+
+  // Start loading the local growth engine (where there is one) in the
+  // background, as it takes a few seconds to be ready.
+  GrowthEngine.instance;
+
   runApp(const DGCApp());
 }
 

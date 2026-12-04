@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""
+Vendor Pyodide and the rcpchgrowth Python library into web/rcpchgrowth/pyodide
+so the web build can run growth calculations offline, without the API.
+
+Run this before `flutter run -d chrome` or `flutter build web`. It is
+idempotent: files that are already present with the right checksum are kept.
+
+Environment overrides (mainly for testing or mirrors):
+  PYODIDE_CORE_URL      URL of the pyodide-core tarball
+  PYODIDE_PACKAGES_URL  Base URL the Pyodide packages are fetched from
+                        (file:// URLs work too)
+"""
+
+import hashlib
+import io
+import json
+import os
+import shutil
+import sys
+import tarfile
+import urllib.request
+from pathlib import Path
+
+# Keep these in step with each other: the Pyodide release determines which
+# Python, numpy and scipy versions rcpchgrowth runs on.
+PYODIDE_VERSION = "314.0.8"
+RCPCHGROWTH_VERSION = "4.6.5"
+
+# Pyodide packages rcpchgrowth needs (from its Requires-Dist). Their own
+# dependencies are resolved from pyodide-lock.json.
+PYODIDE_PACKAGES = ["scipy", "python-dateutil"]
+
+ROOT = Path(__file__).resolve().parent.parent
+DEST = ROOT / "web" / "rcpchgrowth" / "pyodide"
+
+CORE_URL = os.environ.get(
+    "PYODIDE_CORE_URL",
+    f"https://github.com/pyodide/pyodide/releases/download/{PYODIDE_VERSION}/"
+    f"pyodide-core-{PYODIDE_VERSION}.tar.bz2",
+)
+PACKAGES_URL = os.environ.get(
+    "PYODIDE_PACKAGES_URL",
+    f"https://cdn.jsdelivr.net/pyodide/v{PYODIDE_VERSION}/full/",
+)
+PYPI_URL = f"https://pypi.org/pypi/rcpchgrowth/{RCPCHGROWTH_VERSION}/json"
+
+# Files from the core tarball the browser needs. The rest (type definitions,
+# CLI launchers) are left out of the build.
+CORE_FILES = [
+    "pyodide.mjs",
+    "pyodide.asm.mjs",
+    "pyodide.asm.wasm",
+    "pyodide-lock.json",
+    "python_stdlib.zip",
+    "package.json",
+]
+
+
+def fetch(url):
+    print(f"  fetching {url}", file=sys.stderr)
+    with urllib.request.urlopen(url) as response:
+        return response.read()
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def is_current(path, expected_sha256):
+    return path.exists() and sha256(path.read_bytes()) == expected_sha256
+
+
+def fetch_verified(url, path, expected_sha256):
+    if is_current(path, expected_sha256):
+        return
+    data = fetch(url)
+    actual = sha256(data)
+    if actual != expected_sha256:
+        sys.exit(f"Checksum mismatch for {url}: expected {expected_sha256}, got {actual}")
+    path.write_bytes(data)
+
+
+def fetch_core():
+    version_file = DEST / ".pyodide-version"
+    if version_file.exists() and version_file.read_text().strip() == PYODIDE_VERSION:
+        if all((DEST / name).exists() for name in CORE_FILES):
+            return
+
+    print(f"Pyodide {PYODIDE_VERSION} core", file=sys.stderr)
+    archive = tarfile.open(fileobj=io.BytesIO(fetch(CORE_URL)), mode="r:bz2")
+    for name in CORE_FILES:
+        member = archive.extractfile(f"pyodide/{name}")
+        if member is None:
+            sys.exit(f"{name} missing from {CORE_URL}")
+        (DEST / name).write_bytes(member.read())
+
+    version_file.write_text(PYODIDE_VERSION + "\n")
+
+
+def resolve(lock_packages, names):
+    resolved = {}
+    pending = list(names)
+    while pending:
+        name = pending.pop()
+        if name in resolved:
+            continue
+        package = lock_packages[name]
+        resolved[name] = package
+        pending.extend(package["depends"])
+    return resolved
+
+
+def fetch_packages():
+    lock = json.loads((DEST / "pyodide-lock.json").read_text())
+    packages = resolve(lock["packages"], PYODIDE_PACKAGES)
+
+    print(f"Pyodide packages: {', '.join(sorted(packages))}", file=sys.stderr)
+    for package in packages.values():
+        fetch_verified(
+            PACKAGES_URL + package["file_name"],
+            DEST / package["file_name"],
+            package["sha256"],
+        )
+
+    return sorted(packages)
+
+
+def fetch_rcpchgrowth():
+    print(f"rcpchgrowth {RCPCHGROWTH_VERSION}", file=sys.stderr)
+    release = json.loads(fetch(PYPI_URL))
+    wheels = [
+        f
+        for f in release["urls"]
+        if f["packagetype"] == "bdist_wheel" and f["filename"].endswith("-none-any.whl")
+    ]
+    if not wheels:
+        sys.exit(f"No pure Python wheel for rcpchgrowth {RCPCHGROWTH_VERSION} on PyPI")
+
+    wheel = wheels[0]
+    fetch_verified(wheel["url"], DEST / wheel["filename"], wheel["digests"]["sha256"])
+    return wheel["filename"]
+
+
+def main():
+    DEST.mkdir(parents=True, exist_ok=True)
+
+    fetch_core()
+    packages = fetch_packages()
+    wheel = fetch_rcpchgrowth()
+
+    # Remove anything left over from previous versions
+    keep = set(CORE_FILES) | {".pyodide-version", "manifest.json", wheel}
+    keep |= {
+        json.loads((DEST / "pyodide-lock.json").read_text())["packages"][p]["file_name"]
+        for p in packages
+    }
+    for path in DEST.iterdir():
+        if path.name not in keep:
+            print(f"  removing stale {path.name}", file=sys.stderr)
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+
+    # Read by web/rcpchgrowth/index.html to know what to load
+    (DEST / "manifest.json").write_text(
+        json.dumps(
+            {
+                "pyodide": PYODIDE_VERSION,
+                "rcpchgrowth": RCPCHGROWTH_VERSION,
+                "packages": packages,
+                "wheels": [wheel],
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+
+    print(f"Vendored into {DEST.relative_to(ROOT)}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

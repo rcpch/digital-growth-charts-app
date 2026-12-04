@@ -16,9 +16,13 @@ if [ $1 = "android" ]; then
   flutter build appbundle --release \
     --build-number ${BUILD_NUMBER}
 elif [ $1 = "web" ]; then
+  # Bundle Pyodide and rcpchgrowth so calculations run in the browser
+  ./s/fetch-pyodide
   echo '.env file before web build:'
   cat .env
-  flutter build web --release
+  # Serve CanvasKit ourselves rather than from Google's CDN, so the app can
+  # load without network access
+  flutter build web --release --no-web-resources-cdn
   echo '.env file after web build:'
   ls -al build/web/assets/
   cat build/web/assets/.env

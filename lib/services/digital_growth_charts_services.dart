@@ -10,10 +10,36 @@ import '/classes/digital_growth_charts_api_response.dart';
 import '/classes/digital_growth_charts_chart_coordinates_response.dart';
 import '/classes/log_levels.dart';
 import '../definitions/enums.dart';
+import 'growth_engine/growth_engine.dart';
 
 class DigitalGrowthChartsService {
   final String _baseUrl = AppConfig.apiUrl;
   final String _apiKey = AppConfig.apiKey;
+
+  /// POSTs to a UK-WHO endpoint. Uses the local growth engine where there is
+  /// one (so it works offline), otherwise the RCPCH Digital Growth Charts API.
+  Future<GrowthEngineResponse> _post(
+    String endpoint,
+    Map<String, dynamic> requestBody, {
+    bool sendDeviceId = false,
+  }) async {
+    final engine = GrowthEngine.instance;
+    if (engine != null && await engine.available) {
+      return engine.post(endpoint, requestBody);
+    }
+
+    final response = await http.post(
+      Uri.parse('$_baseUrl/uk-who/$endpoint'),
+      headers: <String, String>{
+        'Content-Type': 'application/json; charset=UTF-8',
+        'Subscription-Key': _apiKey,
+        if (sendDeviceId) 'X-Device-Id': await getHashedDeviceId() ?? 'unknown',
+      },
+      body: jsonEncode(requestBody), // Encode the Map to a JSON string
+    );
+
+    return (statusCode: response.statusCode, body: response.body);
+  }
 
   // calculation endpoint
   Future<GrowthDataResponse> submitGrowthData({
@@ -25,7 +51,6 @@ class DigitalGrowthChartsService {
     int? gestationWeeks,
     int? gestationDays,
   }) async {
-    final url = Uri.parse('$_baseUrl/uk-who/calculation');
     final String sexString = sex == Sex.male ? 'male' : 'female';
     final String measurementMethodString = measurementMethod.name;
 
@@ -64,14 +89,10 @@ class DigitalGrowthChartsService {
     }
 
     try {
-      final response = await http.post(
-        url,
-        headers: <String, String>{
-          'Content-Type': 'application/json; charset=UTF-8',
-          'Subscription-Key': _apiKey,
-          'X-Device-Id': await getHashedDeviceId() ?? 'unknown',
-        },
-        body: jsonEncode(requestBody), // Encode the Map to a JSON string
+      final response = await _post(
+        'calculation',
+        requestBody,
+        sendDeviceId: true,
       );
 
       if (response.statusCode == 200) {
@@ -105,9 +126,6 @@ class DigitalGrowthChartsService {
     required Sex sex,
     required MeasurementMethod measurementMethod,
   }) async {
-    final url = Uri.parse(
-      '$_baseUrl/uk-who/chart-coordinates',
-    ); // Adjust the endpoint if needed
     final String measurementMethodString = measurementMethod.name;
     final String sexString = sex.name;
 
@@ -117,14 +135,7 @@ class DigitalGrowthChartsService {
     };
 
     try {
-      final response = await http.post(
-        url,
-        headers: <String, String>{
-          'Content-Type': 'application/json; charset=UTF-8',
-          'Subscription-Key': _apiKey,
-        },
-        body: jsonEncode(requestBody),
-      );
+      final response = await _post('chart-coordinates', requestBody);
 
       if (response.statusCode == 200) {
         final Map<String, dynamic> responseData = jsonDecode(response.body);
@@ -163,9 +174,6 @@ class DigitalGrowthChartsService {
     int? gestationWeeks,
     int? gestationDays,
   }) async {
-    final url = Uri.parse(
-      '$_baseUrl/uk-who/fictional-child-data',
-    ); // Adjust the endpoint if needed
     final String measurementMethodString = measurementMethod.name;
     final String sexString = sex.name;
 
@@ -187,14 +195,7 @@ class DigitalGrowthChartsService {
     }
 
     try {
-      final response = await http.post(
-        url,
-        headers: <String, String>{
-          'Content-Type': 'application/json; charset=UTF-8',
-          'Subscription-Key': _apiKey,
-        },
-        body: jsonEncode(requestBody),
-      );
+      final response = await _post('fictional-child-data', requestBody);
 
       if (response.statusCode == 200) {
         final List<dynamic> responseData = jsonDecode(response.body);
